@@ -14,13 +14,16 @@ from config.settings import TrellisConfig
 from logger_config import logger
 from libs.trellis.pipelines import TrellisImageTo3DPipeline
 from schemas import TrellisResult, TrellisRequest, TrellisParams
+from modules.confidence_scorer import ConfidenceScorer
 
 class TrellisService:
     def __init__(self, settings: TrellisConfig):
         self.settings = settings
         self.pipeline: Optional[TrellisImageTo3DPipeline] = None
+        self.fallback_pipelines: list[TrellisImageTo3DPipeline] = []
         self.gpu = settings.gpu
         self.default_params = TrellisParams.from_settings(self.settings)
+        self.confidence_scorer = ConfidenceScorer(threshold=settings.confidence_threshold)
 
     async def startup(self) -> None:
         logger.info("Loading Trellis pipeline...")
@@ -30,10 +33,30 @@ class TrellisService:
         if torch.cuda.is_available():
             torch.cuda.set_device(self.gpu)
 
+        # Load primary pipeline
         self.pipeline = TrellisImageTo3DPipeline.from_pretrained(
             self.settings.model_id
         )
         self.pipeline.cuda()
+        logger.success(f"Primary Trellis pipeline loaded: {self.settings.model_id}")
+        
+        # Load fallback pipelines if configured
+        if self.settings.use_fallback and self.settings.fallback_models:
+            for i, fallback_model_id in enumerate(self.settings.fallback_models):
+                # Skip if same as primary
+                if fallback_model_id == self.settings.model_id:
+                    logger.info(f"Skipping fallback {i} (same as primary)")
+                    continue
+                
+                try:
+                    logger.info(f"Loading fallback model {i}: {fallback_model_id}")
+                    fallback_pipeline = TrellisImageTo3DPipeline.from_pretrained(fallback_model_id)
+                    fallback_pipeline.cuda()
+                    self.fallback_pipelines.append(fallback_pipeline)
+                    logger.success(f"Fallback model {i} loaded")
+                except Exception as e:
+                    logger.error(f"Failed to load fallback model {i}: {e}")
+        
         logger.success("Trellis pipeline ready.")
 
     async def shutdown(self) -> None:
@@ -55,11 +78,70 @@ class TrellisService:
 
         params = self.default_params.overrided(request.params)
 
+        # Generate with primary model
+        primary_result, primary_confidence = self._generate_with_pipeline(
+            self.pipeline, 
+            image_rgb, 
+            request.seed, 
+            params,
+            "primary"
+        )
+        
+        # Check if fallback should be tried
+        if (self.settings.use_fallback and 
+            self.fallback_pipelines and 
+            self.confidence_scorer.should_retry_with_fallback(primary_confidence)):
+            
+            logger.info("Trying fallback model for better results...")
+            
+            # Try first fallback model
+            fallback_result, fallback_confidence = self._generate_with_pipeline(
+                self.fallback_pipelines[0],
+                image_rgb,
+                request.seed,
+                params,
+                "fallback"
+            )
+            
+            # Select best result
+            selected_idx = self.confidence_scorer.compare_results(
+                primary_confidence,
+                fallback_confidence,
+                primary_result.ply_file,
+                fallback_result.ply_file
+            )
+            
+            return fallback_result if selected_idx == 1 else primary_result
+        
+        return primary_result
+    
+    def _generate_with_pipeline(
+        self,
+        pipeline: TrellisImageTo3DPipeline,
+        image_rgb: Image.Image,
+        seed: int,
+        params: TrellisParams,
+        model_name: str = "model"
+    ) -> tuple[TrellisResult, float]:
+        """
+        Generate with a specific pipeline and return result + confidence score.
+        
+        Args:
+            pipeline: The Trellis pipeline to use
+            image_rgb: RGB image
+            seed: Random seed
+            params: Generation parameters
+            model_name: Name for logging
+            
+        Returns:
+            Tuple of (TrellisResult, confidence_score)
+        """
+        buffer = None
         start = time.time()
         try:
-            outputs = self.pipeline.run(
+            outputs = pipeline.run(
                 image_rgb,
-                seed=request.seed,
+                seed=seed,
                 sparse_structure_sampler_params={
                     "steps": params.sparse_structure_steps,
                     "cfg_strength": params.sparse_structure_cfg_strength,
@@ -67,7 +149,6 @@ class TrellisService:
                 slat_sampler_params={
                     "steps": params.slat_steps,
                     "cfg_strength": params.slat_cfg_strength,
-                    
                 },
                 preprocess_image=False,
                 formats=["gaussian"],
@@ -81,13 +162,16 @@ class TrellisService:
             buffer = io.BytesIO()
             gaussian.save_ply(buffer)
             buffer.seek(0)
+            ply_bytes = buffer.getvalue()
 
-            result = TrellisResult(
-                ply_file=buffer.getvalue() if buffer else None # bytes
-            )
+            # Score confidence
+            confidence = self.confidence_scorer.score_ply(ply_bytes)
+            
+            result = TrellisResult(ply_file=ply_bytes)
 
-            logger.success(f"Trellis finished generation in {generation_time:.2f}s.")
-            return result
+            logger.success(f"Trellis {model_name} finished generation in {generation_time:.2f}s (confidence: {confidence:.3f})")
+            return result, confidence
+            
         finally:
             if buffer:
                 buffer.close()

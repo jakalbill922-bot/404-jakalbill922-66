@@ -14,13 +14,32 @@ output:
 
 # Trellis model settings
 trellis:
+  # Primary model (can swap for more conservative alternatives)
   model_id: "jetx/trellis-image-large"
-  sparse_structure_steps: 8
-  sparse_structure_cfg_strength: 5.75
-  slat_steps: 20
-  slat_cfg_strength: 2.4
-  num_oversamples: 3
+  
+  # Fallback models (tried if primary fails confidence check)
+  fallback_models:
+    - "jetx/trellis-image-large"  # Use same as primary for now
+  
+  # Reduced stochasticity for stable silhouettes
+  sparse_structure_steps: 12  # Increased from 8 for stability
+  sparse_structure_cfg_strength: 6.5  # Increased from 5.75 for better adherence
+  slat_steps: 25  # Increased from 20 for cleaner geometry
+  slat_cfg_strength: 3.0  # Increased from 2.4 for prompt adherence
+  
+  # Conservative oversampling (select cleanest output)
+  num_oversamples: 5  # Increased from 3 to pick best
+  
+  # Resolution control (moderate is safer)
+  max_resolution: 64  # Prevent over-detailed meshes
+  
   gpu: 0
+  
+  # Confidence threshold for fallback (0-1)
+  confidence_threshold: 0.75
+  
+  # Enable ensemble fallback system
+  use_fallback: true
 
 # Qwen model settings
 qwen:
@@ -43,3 +62,45 @@ background_removal:
   padding_percentage: 0.2
   limit_padding: true
   gpu: 0
+
+# Per-class parameter profiles for category-specific optimization
+# Class names detected from image will map to these profiles
+class_profiles:
+  # Furniture profiles
+  chair:
+    sparse_structure_cfg_strength: 7.0  # Emphasize legs + back
+    slat_cfg_strength: 3.2
+    num_oversamples: 6
+  
+  table:
+    sparse_structure_cfg_strength: 6.8
+    slat_cfg_strength: 3.1
+    num_oversamples: 5
+  
+  sofa:
+    sparse_structure_cfg_strength: 6.5
+    slat_cfg_strength: 2.9
+    num_oversamples: 4
+  
+  # Vehicle profiles
+  car:
+    sparse_structure_cfg_strength: 7.2  # Emphasize body volume + symmetry
+    slat_cfg_strength: 3.5
+    num_oversamples: 7
+  
+  airplane:
+    sparse_structure_cfg_strength: 7.5
+    slat_cfg_strength: 3.8
+    num_oversamples: 8
+  
+  # Tools and simple objects
+  lamp:
+    sparse_structure_cfg_strength: 6.3  # Single dominant shape
+    slat_cfg_strength: 2.8
+    num_oversamples: 4
+  
+  # Default fallback for unknown classes
+  default:
+    sparse_structure_cfg_strength: 6.5
+    slat_cfg_strength: 3.0
+    num_oversamples: 5

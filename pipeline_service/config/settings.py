@@ -24,12 +24,16 @@ class OutputConfig(BaseModel):
 class TrellisConfig(BaseModel):
     """Trellis model configuration"""
     model_id: str = "jetx/trellis-image-large"
-    sparse_structure_steps: int = 8
-    sparse_structure_cfg_strength: float = 5.75
-    slat_steps: int = 20
-    slat_cfg_strength: float = 2.4
-    num_oversamples: int = 3
+    fallback_models: list[str] = []
+    sparse_structure_steps: int = 12
+    sparse_structure_cfg_strength: float = 6.5
+    slat_steps: int = 25
+    slat_cfg_strength: float = 3.0
+    num_oversamples: int = 5
+    max_resolution: int = 64
     gpu: int = 0
+    confidence_threshold: float = 0.75
+    use_fallback: bool = True
 
 class QwenConfig(BaseModel):
     """Qwen model configuration"""
@@ -52,6 +56,12 @@ class BackgroundRemovalConfig(BaseModel):
     limit_padding: bool = True
     gpu: int = 0
 
+class ClassProfile(BaseModel):
+    """Per-class parameter profile"""
+    sparse_structure_cfg_strength: float | None = None
+    slat_cfg_strength: float | None = None
+    num_oversamples: int | None = None
+
 class SettingsConf(BaseSettings):
     """Main settings class"""
     api: APIConfig = APIConfig()
@@ -59,6 +69,7 @@ class SettingsConf(BaseSettings):
     trellis: TrellisConfig
     qwen: QwenConfig
     background_removal: BackgroundRemovalConfig
+    class_profiles: dict[str, ClassProfile] = {}
         
 
 def _load_yml_config(path: Path):

@@ -17,6 +17,7 @@ from schemas import GenerateRequest, GenerateResponse, TrellisParams, TrellisReq
 from modules.image_edit.qwen_edit_module import QwenEditModule
 from modules.background_removal.rmbg_manager import BackgroundRemovalService
 from modules.gs_generator.trellis_manager import TrellisService
+from modules.class_detector import ClassDetector
 from modules.utils import secure_randint, set_random_seed, decode_image, to_png_base64, save_files
 
 
@@ -32,6 +33,7 @@ class GenerationPipeline:
         self.qwen_edit = QwenEditModule(settings.qwen)
         self.rmbg = BackgroundRemovalService(settings.background_removal)
         self.trellis = TrellisService(settings.trellis)
+        self.class_detector = ClassDetector(settings.class_profiles)
 
     async def startup(self) -> None:
         """Initialize all pipeline components."""
@@ -133,10 +135,30 @@ class GenerationPipeline:
         # 2. Remove background
         image_without_background = self.rmbg.remove_background(image_edited)
 
+        # 2.5. Detect object class and get appropriate parameter profile
+        detected_class, class_profile = self.class_detector.detect_and_get_profile(
+            image_without_background, 
+            prompt=None  # Could add prompt detection later
+        )
+        
         trellis_result: Optional[TrellisResult] = None
         
-        # Resolve Trellis parameters from request
-        trellis_params: TrellisParams = request.trellis_params
+        # Build combined Trellis parameters: defaults < class profile < explicit request
+        # Start with class profile as base overrides
+        combined_params = TrellisParams.Overrides(
+            sparse_structure_cfg_strength=class_profile.sparse_structure_cfg_strength,
+            slat_cfg_strength=class_profile.slat_cfg_strength,
+            num_oversamples=class_profile.num_oversamples
+        )
+        
+        # If request has explicit params, they take priority
+        if request.trellis_params:
+            request_dict = request.trellis_params.model_dump(exclude_none=True)
+            combined_dict = combined_params.model_dump(exclude_none=True)
+            combined_dict.update(request_dict)  # Request params override class params
+            combined_params = TrellisParams.Overrides(**combined_dict)
+        
+        trellis_params = combined_params
        
         # 3. Generate the 3D model
         trellis_result = self.trellis.generate(
